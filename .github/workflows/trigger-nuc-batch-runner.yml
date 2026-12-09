@@ -183,14 +183,23 @@ jobs:
 
             if [ "$job_status" != "SUCCEEDED" ]; then
               echo "❌ Job ${job_name} did not succeed (status: ${job_status}). Inspecting pod status and logs immediately:"
-              run_ssh "sudo kubectl describe pods -n batch-jobs -l job-name=${job_name} || true"
-              run_ssh "sudo kubectl logs -n batch-jobs -l job-name=${job_name} --tail=150 || true"
+              # 取证失败不应掩盖真正的失败原因：取不到就跳过，别让 set -e 提前退出
+              run_ssh "sudo kubectl describe pods -n batch-jobs -l job-name=${job_name} || true" || true
+              run_ssh "sudo kubectl logs -n batch-jobs -l job-name=${job_name} --tail=150 || true" || true
               exit 1
             fi
 
             # 获取 Pod 输出日志并记录到 Summary
+            # ⚠️ 作业成败已由上面的 status.succeeded 判定；这里只是"取日志"，
+            # 取不到（k3s remotedialer 隧道抖动会返回 502）**不得**把整条 run 判失败。
+            # 同时把 tail 从 2000 降到 300，减小隧道压力（269KB 的流最容易把会话压断）。
             local logs
-            logs=$(run_ssh "sudo kubectl logs -n batch-jobs -l job-name=${job_name} --tail=2000")
+            logs=$(run_ssh "sudo kubectl logs -n batch-jobs -l job-name=${job_name} --tail=300" || true)
+            if [ -z "${logs:-}" ]; then
+              echo "⚠️ [Log Fetch] 取不到 ${stage_name^^} 的容器日志（隧道抖动，不影响本阶段成败）。"
+              logs="[日志取回失败：kubectl logs 通道 502/超时，作业本身已 SUCCEEDED]"
+            fi
+
 
             # 🚨 失败告警：业务代码在 Slack 投递彻底失败时会打出 [ALERT] 标记。
             # 此处主动将阶段判定为失败，让 GitHub Actions 的失败通知替主人盯住投递链路。
