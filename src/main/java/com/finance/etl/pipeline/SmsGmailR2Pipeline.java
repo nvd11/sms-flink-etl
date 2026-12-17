@@ -4,6 +4,7 @@ import com.finance.etl.model.RawEmail;
 import com.finance.etl.model.SmsRecord;
 import com.finance.etl.sink.iceberg.IcebergR2Sink;
 import com.finance.etl.sink.iceberg.SmsRecordToRowDataMapper;
+import com.finance.etl.transform.dedup.MsgUidDedupFilter;
 import org.apache.flink.api.common.functions.FlatMapFunction;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.connector.source.Source;
@@ -57,9 +58,18 @@ public class SmsGmailR2Pipeline {
         );
 
         // 2. 挂载抽象业务清洗算子 (由 Parser 内部负责规整与实体日志记录)
-        return emailStream
+        DataStream<SmsRecord> smsStream = emailStream
                 .flatMap(parser)
                 .name("SmsEmailParser-FlatMap");
+
+        // 3. ODS 写前内容级去重 (同批 + 跨批存量)：msgUid 相同的重发短信在此被丢弃。
+        //    不依赖 Iceberg equality delete —— raw 表按 month(received_at) 分区，
+        //    Iceberg 规范要求 equality fields 必须含分区源列 received_at，仅 msg_uid 会被拒绝。
+        //    单并发过滤：批内 ~200 行，HashSet 判重即可，开销可忽略。
+        return smsStream
+                .filter(new MsgUidDedupFilter())
+                .setParallelism(1)
+                .name("MsgUid-Dedup-Filter");
     }
 
     /**
