@@ -103,4 +103,28 @@ class SmsFieldExtractorTest {
         assertEquals(64, fp1.length(), "SHA-256 十六进制字符串长度必须为 64 位");
         assertEquals(fp1, fp2, "输入相同时两次提取的幂等指纹必须完全相同");
     }
+
+    @Test
+    @DisplayName("测试 FingerprintExtractor: 同一条短信被重发(不同 Message-ID)必须得到同一个 msgUid")
+    void testFingerprintIgnoresMessageId() {
+        FingerprintExtractor extractor = new FingerprintExtractor();
+
+        RawEmail firstSend = new RawEmail();
+        firstSend.setMessageId("<dup-1@gmail.com>");
+        firstSend.setBody("【广发银行】您尾号3342信用卡10日07:42消费398.80人民币，交易商户:支付宝-西部航空有限责任公司。SubId：12026-12-10 07:42:25");
+
+        RawEmail secondSend = new RawEmail();
+        secondSend.setMessageId("<dup-2@gmail.com>");
+        secondSend.setBody(firstSend.getBody());
+
+        String fpFirst = (String) extractor.extract(firstSend).get("msgUid");
+        String fpSecond = (String) extractor.extract(secondSend).get("msgUid");
+        assertEquals(fpFirst, fpSecond, "Message-ID 不同但正文相同的重发短信必须生成相同指纹(否则重复入账)");
+
+        RawEmail differentBody = new RawEmail();
+        differentBody.setMessageId("<dup-1@gmail.com>");
+        differentBody.setBody("【广发银行】您尾号3342信用卡10日07:43消费398.80人民币，交易商户:支付宝-西部航空有限责任公司。SubId：12026-12-10 07:43:25");
+        assertNotEquals(fpFirst, extractor.extract(differentBody).get("msgUid"),
+                "正文不同的短信指纹必须不同，不能误合并");
+    }
 }

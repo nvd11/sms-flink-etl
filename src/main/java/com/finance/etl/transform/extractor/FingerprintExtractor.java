@@ -9,7 +9,9 @@ import java.util.UUID;
 
 /**
  * 4. 业务唯一指纹生成器 (FingerprintExtractor)
- * 职责：结合 Message-ID 与真实短信正文计算不可篡改的 SHA-256 哈希值，作为全局去重防重键 (msgUid)。
+ * 职责：仅依据「发件渠道 + 真实短信正文」计算 SHA-256 哈希值，作为全局去重防重键 (msgUid)。
+ * 注意：不得把 Message-ID 计入指纹 —— 同一条短信被 SmsForwarder 重发成两封邮件时 Message-ID 不同，
+ * 会把同一笔消费算成两个 msgUid，导致 Iceberg Upsert 去重失效（同一笔消费记两笔）。
  */
 public class FingerprintExtractor implements SmsFieldExtractor {
     private static final long serialVersionUID = 1L;
@@ -20,9 +22,9 @@ public class FingerprintExtractor implements SmsFieldExtractor {
             return Map.of("msgUid", UUID.randomUUID().toString().replace("-", ""));
         }
 
-        String messageId = email.getMessageId() != null ? email.getMessageId() : "";
+        String sender = String.valueOf(new SenderExtractor().extract(email).getOrDefault("sender", "OTHER"));
         String content = RawBodyExtractor.resolveContent(email);
-        String source = messageId + "_" + content;
+        String source = sender + "|" + content;
 
         String fingerprint = calculateSha256(source);
         return Map.of("msgUid", fingerprint);
